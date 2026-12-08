@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Red/green test for scan.py. Run: python3 tests/test_scan.py
 Each malicious fixture must yield its expected rule id; each benign fixture must yield no BLOCK.
-`--mutate` removes one rule at a time and proves the matching fixture then fails (test is not fake)."""
+`--mutate` removes one rule at a time and proves the matching fixture then fails (test is not fake).
+`--exclude-only` runs just the path exclusion fixtures."""
 import os, sys, tempfile, importlib.util
 here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("scan", os.path.join(here, "..", "scripts", "scan.py"))
@@ -137,12 +138,63 @@ def coverage_fixtures():
             if "internal-symlink" not in ids(scan.scan(d)): bad.append("internal-symlink")
     return missing, bad
 
+def exclusion_fixtures():
+    """Check which files are scanned and how their relative paths are reported."""
+    omitted = "tests/nested/omit.py"
+    literal = r"tests/nested/literal\name.py"
+    sibling = "tests_extra/keep.py"
+    outside_nested = {"tests/top.py", sibling}
+    scripts = outside_nested | {omitted, "tests/nested/keep.py"}
+    if os.name == "posix":
+        scripts.add(literal)
+    cases = [
+        ((), scripts),
+        (("tests",), {sibling}),
+        (("tests/",), {sibling}),
+        (("tests/nested",), outside_nested),
+        (("tests/nested/",), outside_nested),
+        ((omitted,), scripts - {omitted}),
+        ((omitted + "/",), scripts),
+    ]
+    if os.name == "nt":
+        cases.extend([
+            (("tests\\",), {sibling}),
+            ((r"tests\nested",), outside_nested),
+            (("tests\\nested\\",), outside_nested),
+            ((r"tests\nested\omit.py",), scripts - {omitted}),
+            (("tests\\nested\\omit.py\\",), scripts),
+        ])
+    elif os.name == "posix":
+        cases.extend([
+            ((literal,), scripts - {literal}),
+            ((literal.replace("\\", "/"),), scripts),
+        ])
+
+    failures = []
+    with tempfile.TemporaryDirectory() as root:
+        for rel in scripts | {"SKILL.md"}:
+            path = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fixture:
+                fixture.write(FM if rel == "SKILL.md" else "# test fixture\n")
+        for exclude, expected in cases:
+            result = scan.scan(root, exclude)
+            reported = {f["file"] for f in result["findings"] if f["id"] == "bundled-script"}
+            if reported != expected or result["files"] != len(expected) + 1:
+                failures.append(f"exclude {exclude!r}: expected {sorted(expected)!r} and SKILL.md, "
+                                f"got scripts {sorted(reported)!r} and {result['files']} total files")
+    return failures
+
+
 def main():
     """Run all fixtures: 13 BLOCK + 4 REVIEW + unicode + script + bypass sets + a coverage check that EVERY rule in scan.RULES fires on its own fixture.
     --mutate removes each BAD rule and checks the fixture stops being reported under that rule id: it shows the fixture is tied to the rule, which is
     a weaker claim than "the rule is good"; the coverage and bypass sets are what catch regressions. Exit 1 on any failure. updated: 2026-12-01"""
-    fails = []
     SKIPPED.clear()
+    fails = exclusion_fixtures()
+    if "--exclude-only" in sys.argv:
+        print("FAIL: " + "; ".join(fails) if fails else "OK path exclusions")
+        return 1 if fails else 0
     for k, (body, want) in BYPASS.items():
         r = run(FM + body, extra={"helper.py": body} if k.startswith(("path-home", "requests")) else None)
         order = {"BLOCK": 2, "REVIEW": 1, "NO-KNOWN-PATTERN": 0}
