@@ -207,13 +207,14 @@ def scan(root, exclude=()):
     """Scan a skill folder. Reads files only, never executes or imports them. `exclude` = relative paths to skip (used to audit this skill itself).
     Returns dict(verdict BLOCK|REVIEW|NO-KNOWN-PATTERN, counts, files, findings). Not a safety proof. updated: 2026-12-01"""
     root = os.path.realpath(root)  # resolve links in the path itself so "inside the folder" comparisons are exact
+    exclude = tuple(path.replace(os.sep, "/") for path in exclude)
     findings, files = [], []
     skill_md = os.path.join(root, "SKILL.md")
     if not os.path.isfile(skill_md):
         add(findings, "SKILL.md", 0, "no-skill-md", "REVIEW", "folder has no SKILL.md at top level", "")
     for p in walk(root):
-        rel = os.path.relpath(p, root)
-        if any(rel == x or rel.startswith(x.rstrip("/") + "/") for x in exclude):
+        rel = os.path.relpath(p, root).replace(os.sep, "/")
+        if any(rel == path or rel.startswith(path.rstrip("/") + "/") for path in exclude):
             continue
         ext = os.path.splitext(p)[1].lower()
         st = os.lstat(p)
